@@ -13,7 +13,7 @@ const CODE_LENGTH = 4;
 // Default attendance window; the faculty can choose any length between MIN and MAX
 const WINDOW_SECONDS = 15;
 const MIN_WINDOW_SECONDS = 10;
-const MAX_WINDOW_SECONDS = 15;
+const MAX_WINDOW_SECONDS = 60;
 
 /**
  * Read the window length the faculty asked for.

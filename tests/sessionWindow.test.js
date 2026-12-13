@@ -13,15 +13,15 @@ test("a missing window length falls back to 15 seconds (older app versions)", ()
   assert.equal(parseWindowSeconds(""), 15);
 });
 
-test("the faculty can pick any whole number of seconds from 10 to 15", () => {
+test("the faculty can pick any whole number of seconds from 10 to 60", () => {
   const { parseWindowSeconds } = load();
-  for (const s of [10, 11, 12, 13, 14, 15]) assert.equal(parseWindowSeconds(s), s);
-  assert.equal(parseWindowSeconds("12"), 12);
+  for (const s of [10, 15, 25, 30, 45, 60]) assert.equal(parseWindowSeconds(s), s);
+  assert.equal(parseWindowSeconds("25"), 25);
 });
 
-test("window lengths outside 10-15 or not whole seconds are refused", () => {
+test("window lengths outside 10-60 or not whole seconds are refused", () => {
   const { parseWindowSeconds } = load();
-  for (const bad of [9, 16, 0, -5, 60, 12.5, "abc", true, {}]) {
+  for (const bad of [9, 61, 0, -5, 120, 12.5, "abc", true, {}]) {
     assert.equal(parseWindowSeconds(bad), null, `expected ${JSON.stringify(bad)} to be refused`);
   }
 });
@@ -33,10 +33,10 @@ test("a session expires after the length the faculty chose", async () => {
   };
   const { createSession, sessionWindowSeconds } = load(prisma);
 
-  await createSession({ subjectId: 3, facultyId: 9, windowSeconds: 10 });
+  await createSession({ subjectId: 3, facultyId: 9, windowSeconds: 45 });
 
-  assert.equal(created.windowExpiry.getTime() - created.startTime.getTime(), 10_000);
-  assert.equal(sessionWindowSeconds(created), 10);
+  assert.equal(created.windowExpiry.getTime() - created.startTime.getTime(), 45_000);
+  assert.equal(sessionWindowSeconds(created), 45);
 });
 
 test("a session started without a length still gets 15 seconds", async () => {
