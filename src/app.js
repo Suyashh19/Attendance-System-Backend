@@ -47,16 +47,17 @@ app.get("/health", async (req, res) => {
 const PAGES = path.join(__dirname, "pages");
 // App version check for automatic in-app update prompts
 app.get("/api/app-version", (req, res) => {
-  const latestVersion = process.env.APP_LATEST_VERSION || "1.2.6";
-  const latestVersionCode = parseInt(process.env.APP_LATEST_VERSION_CODE || "13", 10);
+  const latestVersion = process.env.APP_LATEST_VERSION || "1.2.7";
+  const latestVersionCode = parseInt(process.env.APP_LATEST_VERSION_CODE || "14", 10);
   const minSupportedVersion = process.env.APP_MIN_SUPPORTED_VERSION || "1.2.0";
   const minSupportedVersionCode = parseInt(process.env.APP_MIN_SUPPORTED_VERSION_CODE || "10", 10);
   const forceUpdate = process.env.APP_FORCE_UPDATE === "true";
 
   let releaseNotes = [
-    "Uno Academic Assistant guided onboarding",
-    "Share & Refer to fellow faculty and professors",
-    "Refined dashboard design and performance improvements"
+    "New pre-login welcome guide with an interactive classroom check-in preview",
+    "Custom attendance timer options (10–60s) for faculty sessions",
+    "Smoother attendance updates in Lecture Summary and Play Store rating option",
+    "Cleaner bottom navigation bar and Reports search layout fixes"
   ];
   if (process.env.APP_RELEASE_NOTES) {
     try {
