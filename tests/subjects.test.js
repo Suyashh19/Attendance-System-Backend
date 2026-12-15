@@ -5,9 +5,9 @@ const { setup, mockResponse } = require("./helpers/mockModules");
 const FACULTY_ID = 7;
 const OTHER_FACULTY_ID = 8;
 
-function buildPrisma(initialSubjects) {
+function buildPrisma(initialSubjects, { pastSessions = [], pendingStudents = [] } = {}) {
   const subjects = initialSubjects.map((s) => ({ ...s }));
-  const calls = { updateMany: null };
+  const calls = { updateMany: null, attendanceCreateMany: null };
 
   return {
     calls,
@@ -33,13 +33,28 @@ function buildPrisma(initialSubjects) {
         return subject;
       },
     },
-    session: { count: async () => 12 },
-    attendance: { count: async () => 480 },
+    session: {
+      count: async () => 12,
+      findMany: async ({ where }) => pastSessions.filter((s) => s.subjectId === where.subjectId && s.isActive === where.isActive),
+    },
+    attendance: {
+      count: async () => 480,
+      createMany: async (args) => {
+        calls.attendanceCreateMany = args;
+        return { count: args.data.length };
+      },
+    },
+    leaveRequest: {
+      findMany: async () => [],
+    },
     enrollment: {
       count: async () => 40,
+      findMany: async () => pendingStudents.map((studentId) => ({ studentId })),
+      findUnique: async () => ({ id: 1, studentId: 42, subjectId: 1, status: "PENDING" }),
+      update: async ({ data }) => ({ id: 1, studentId: 42, subjectId: 1, status: data.status }),
       updateMany: async (args) => {
         calls.updateMany = args;
-        return { count: 5 };
+        return { count: pendingStudents.length || 5 };
       },
     },
   };
@@ -224,4 +239,47 @@ test("the Excel tab is named after the code and semester, kept legal for Excel",
   assert.equal(buildSheetName({ code: "CS402", span: "2026/27: Odd [A]" }), "CS402 2026 27 Odd A");
   assert.ok(buildSheetName({ code: "CS402", span: "x".repeat(80) }).length <= 31);
   assert.equal(buildSheetName({}), "Attendance Report");
+});
+
+test("approving a late student marks past completed lectures as ABSENT", async () => {
+  const pastSessions = [
+    { id: 101, subjectId: 1, isActive: false, startTime: new Date("2026-12-01T09:00:00Z") },
+    { id: 102, subjectId: 1, isActive: false, startTime: new Date("2026-12-02T09:00:00Z") },
+    { id: 103, subjectId: 1, isActive: true, startTime: new Date("2026-12-03T09:00:00Z") },
+  ];
+  const prisma = buildPrisma(baseSubjects, { pastSessions });
+  const res = await call(prisma, "controllers/enrollmentController.js", "updateEnrollmentStatus", {
+    params: { subjectId: "1", studentId: "42" },
+    body: { status: "APPROVED" },
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(prisma.calls.attendanceCreateMany.skipDuplicates, true);
+  assert.deepEqual(
+    prisma.calls.attendanceCreateMany.data.map((r) => ({ sessionId: r.sessionId, studentId: r.studentId, status: r.status })),
+    [
+      { sessionId: 101, studentId: 42, status: "ABSENT" },
+      { sessionId: 102, studentId: 42, status: "ABSENT" },
+    ]
+  );
+});
+
+test("approve-all backfills past completed lectures for every newly approved student", async () => {
+  const pastSessions = [
+    { id: 201, subjectId: 1, isActive: false, startTime: new Date("2026-12-01T09:00:00Z") },
+  ];
+  const prisma = buildPrisma(baseSubjects, { pastSessions, pendingStudents: [11, 12] });
+  const res = await call(prisma, "controllers/enrollmentController.js", "approveAllPending", {
+    params: { subjectId: "1" },
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.approved, 2);
+  assert.deepEqual(
+    prisma.calls.attendanceCreateMany.data.map((r) => ({ sessionId: r.sessionId, studentId: r.studentId, status: r.status })),
+    [
+      { sessionId: 201, studentId: 11, status: "ABSENT" },
+      { sessionId: 201, studentId: 12, status: "ABSENT" },
+    ]
+  );
 });

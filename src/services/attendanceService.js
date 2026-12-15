@@ -322,4 +322,57 @@ async function markAbsentees(sessionId) {
   return absentees.filter((e) => !onLeave.has(e.studentId)).map((e) => e.studentId);
 }
 
-module.exports = { submitAttendance, markAbsentees, invalidateSessionCache, VIOLATION_REASONS };
+/**
+ * Backfill ABSENT records (or EXCUSED when covered by approved leave) for
+ * already-completed lectures when students are approved into a subject later.
+ * Preserves any existing records via skipDuplicates.
+ *
+ * @param {number} subjectId
+ * @param {number | number[]} studentIds
+ * @returns {Promise<number>}
+ */
+async function backfillPastAbsences(subjectId, studentIds) {
+  const rawIds = Array.isArray(studentIds) ? studentIds : [studentIds];
+  const ids = [...new Set(rawIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return 0;
+
+  const pastSessions = await prisma.session.findMany({
+    where: { subjectId, isActive: false },
+    select: { id: true, startTime: true },
+  });
+  if (pastSessions.length === 0) return 0;
+
+  const leaves = await prisma.leaveRequest.findMany({
+    where: { subjectId, studentId: { in: ids }, status: "APPROVED" },
+    select: { studentId: true, fromDate: true, toDate: true },
+  });
+
+  const leavesByStudent = new Map();
+  for (const leave of leaves) {
+    if (!leavesByStudent.has(leave.studentId)) leavesByStudent.set(leave.studentId, []);
+    leavesByStudent.get(leave.studentId).push(leave);
+  }
+
+  const data = [];
+  for (const session of pastSessions) {
+    const day = localDay(session.startTime);
+    for (const studentId of ids) {
+      const studentLeaves = leavesByStudent.get(studentId);
+      const isExcused = studentLeaves?.some((l) => day >= l.fromDate && day <= l.toDate) || false;
+      data.push(
+        isExcused
+          ? { sessionId: session.id, studentId, status: "EXCUSED", reason: EXCUSED_REASON }
+          : { sessionId: session.id, studentId, status: "ABSENT", reason: "Missed before enrollment" }
+      );
+    }
+  }
+
+  const result = await prisma.attendance.createMany({
+    data,
+    skipDuplicates: true,
+  });
+
+  return result?.count || 0;
+}
+
+module.exports = { submitAttendance, markAbsentees, backfillPastAbsences, invalidateSessionCache, VIOLATION_REASONS };

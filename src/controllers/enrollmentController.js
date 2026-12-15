@@ -3,6 +3,7 @@
  */
 
 const prisma = require("../config/db");
+const { backfillPastAbsences } = require("../services/attendanceService");
 
 // Faculty enrolls a student (via numeric IDs)
 exports.enrollStudent = async (req, res, next) => {
@@ -32,6 +33,7 @@ exports.enrollStudent = async (req, res, next) => {
     const enrollment = await prisma.enrollment.create({
       data: { subjectId: Number(subjectId), studentId: Number(studentId), status: "APPROVED" },
     });
+    await backfillPastAbsences(Number(subjectId), Number(studentId));
     res.status(201).json({ message: "Enrollment successful", enrollment });
   } catch (err) {
     next(err);
@@ -162,10 +164,22 @@ exports.approveAllPending = async (req, res, next) => {
       return res.status(403).json({ error: "Unauthorized for this subject" });
     }
 
+    const pending = await prisma.enrollment.findMany({
+      where: { subjectId, status: "PENDING" },
+      select: { studentId: true },
+    });
+
     const result = await prisma.enrollment.updateMany({
       where: { subjectId, status: "PENDING" },
       data: { status: "APPROVED" },
     });
+
+    if (result.count > 0 && pending.length > 0) {
+      await backfillPastAbsences(
+        subjectId,
+        pending.map((p) => p.studentId)
+      );
+    }
 
     res.json({ message: `Approved ${result.count} request(s)`, approved: result.count });
   } catch (err) {
@@ -210,6 +224,10 @@ exports.updateEnrollmentStatus = async (req, res, next) => {
       },
       data: { status }
     });
+
+    if (status === "APPROVED" && enrollment.status !== "APPROVED") {
+      await backfillPastAbsences(subjectId, studentId);
+    }
 
     res.json({ 
       message: `Enrollment status updated to ${status}`, 
@@ -315,6 +333,7 @@ exports.addManualStudent = async (req, res, next) => {
         where: { id: existingEnrollment.id },
         data: { status: "APPROVED" },
       });
+      await backfillPastAbsences(subjectId, student.id);
       return res.json({
         message: "Student enrollment approved successfully",
         student: {
@@ -336,6 +355,7 @@ exports.addManualStudent = async (req, res, next) => {
         status: "APPROVED",
       },
     });
+    await backfillPastAbsences(subjectId, student.id);
 
     res.status(201).json({
       message: "Student added and enrolled successfully",
