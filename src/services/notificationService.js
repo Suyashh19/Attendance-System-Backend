@@ -85,13 +85,15 @@ async function broadcastSessionStarted(subjectId, sessionData, pushTokens = []) 
  * Broadcast session end to all students in the subject room.
  * @param {number} subjectId
  * @param {number} sessionId
+ * @param {Object} [extra]
  */
-function broadcastSessionEnded(subjectId, sessionId) {
+function broadcastSessionEnded(subjectId, sessionId, extra = {}) {
   const io = getIO();
   io.to(`subject_${subjectId}`).emit("session_ended", {
     sessionId,
     subjectId,
     message: "Attendance session has ended",
+    ...extra,
   });
 }
 

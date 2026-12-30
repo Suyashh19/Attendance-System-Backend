@@ -212,6 +212,7 @@ async function closeLeftoverSession(session) {
 module.exports = {
   finalizeSession,
   scheduleAutoClose,
+  cancelAutoClose,
   closeOpenSessionsForSubject,
   closeStaleSessions,
 };

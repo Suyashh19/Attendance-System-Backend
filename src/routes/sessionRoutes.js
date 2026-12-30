@@ -50,4 +50,11 @@ router.get(
   sessionController.getActiveSession
 );
 
+// DELETE /api/sessions/:sessionId (Faculty Only)
+router.delete(
+  "/:sessionId",
+  requireRole("faculty"),
+  sessionController.deleteSession
+);
+
 module.exports = router;

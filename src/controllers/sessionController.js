@@ -16,9 +16,11 @@ const {
 const {
   finalizeSession,
   scheduleAutoClose,
+  cancelAutoClose,
   closeOpenSessionsForSubject,
 } = require("../services/sessionLifecycle");
-const { broadcastSessionStarted } = require("../services/notificationService");
+const { invalidateSessionCache } = require("../services/attendanceService");
+const { broadcastSessionStarted, broadcastSessionEnded } = require("../services/notificationService");
 const prisma = require("../config/db");
 
 // Faculty: Start a new attendance session
@@ -270,6 +272,58 @@ exports.getActiveSession = async (req, res, next) => {
         windowSeconds: sessionWindowSeconds(session),
         serverTime: new Date().toISOString(),
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Faculty: Permanently delete a lecture (session) and all of its attendance records
+exports.deleteSession = async (req, res, next) => {
+  try {
+    const sessionId = Number(req.params.sessionId);
+    const facultyId = req.user.userId;
+
+    if (!Number.isInteger(sessionId) || sessionId <= 0) {
+      return res.status(400).json({ error: "Invalid session id" });
+    }
+
+    const existing = await prisma.session.findUnique({
+      where: { id: sessionId },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: "Lecture not found" });
+    }
+    if (existing.facultyId !== facultyId) {
+      return res.status(403).json({ error: "You do not have permission to delete this lecture" });
+    }
+
+    cancelAutoClose(sessionId);
+    invalidateSessionCache(sessionId);
+
+    const deletedRecords = await prisma.$transaction(async (tx) => {
+      const removed = await tx.attendance.deleteMany({ where: { sessionId } });
+      await tx.session.delete({ where: { id: sessionId } });
+      return removed.count;
+    });
+
+    if (existing.isActive) {
+      try {
+        broadcastSessionEnded(existing.subjectId, sessionId, {
+          deleted: true,
+          message: "Attendance session was deleted",
+        });
+      } catch (err) {
+        console.error("[Session Delete] Failed to broadcast session end:", err);
+      }
+    }
+
+    res.json({
+      message: "Lecture permanently deleted",
+      sessionId,
+      subjectId: existing.subjectId,
+      deletedRecords,
     });
   } catch (err) {
     next(err);

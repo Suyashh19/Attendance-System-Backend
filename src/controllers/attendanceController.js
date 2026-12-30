@@ -140,6 +140,7 @@ exports.getSessionAttendance = async (req, res, next) => {
     res.json({
       session: {
         id: session.id,
+        subjectId: session.subjectId,
         date: session.startTime,
         isActive: session.isActive,
         subjectName: session.subject.name,
