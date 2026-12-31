@@ -6,6 +6,7 @@
 
 const prisma = require("../config/db");
 const { markAbsentees, invalidateSessionCache } = require("./attendanceService");
+const { invalidateActiveSessionCache } = require("./sessionService");
 const {
   broadcastSessionEnded,
   notifyStudent,
@@ -78,6 +79,7 @@ async function finalizeSession(sessionId, { notify = true } = {}) {
     where: { id: sessionId },
     include: { subject: { select: { name: true, code: true } } },
   });
+  if (session) invalidateActiveSessionCache(session.subjectId);
   if (!session) return null;
 
   if (closed.count === 0) {
@@ -162,11 +164,12 @@ function scheduleAutoClose(session) {
 async function closeOpenSessionsForSubject(subjectId) {
   const open = await prisma.session.findMany({
     where: { subjectId, isActive: true },
-    select: { id: true, startTime: true },
+    select: { id: true, subjectId: true, startTime: true },
   });
   for (const session of open) {
     await closeLeftoverSession(session);
   }
+  invalidateActiveSessionCache(subjectId);
 }
 
 /**
@@ -176,7 +179,7 @@ async function closeOpenSessionsForSubject(subjectId) {
 async function closeStaleSessions() {
   const open = await prisma.session.findMany({
     where: { isActive: true },
-    select: { id: true, startTime: true, windowExpiry: true },
+    select: { id: true, subjectId: true, startTime: true, windowExpiry: true },
   });
 
   for (const session of open) {
@@ -207,6 +210,7 @@ async function closeLeftoverSession(session) {
     data: { isActive: false, endTime: new Date() },
   });
   invalidateSessionCache(session.id);
+  if (session.subjectId) invalidateActiveSessionCache(session.subjectId);
 }
 
 module.exports = {

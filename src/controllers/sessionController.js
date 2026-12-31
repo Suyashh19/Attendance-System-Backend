@@ -11,6 +11,7 @@ const {
   sessionWindowSeconds,
   createSession,
   getActiveSession,
+  invalidateActiveSessionCache,
   getSessionHistory,
 } = require("../services/sessionService");
 const {
@@ -301,6 +302,7 @@ exports.deleteSession = async (req, res, next) => {
 
     cancelAutoClose(sessionId);
     invalidateSessionCache(sessionId);
+    invalidateActiveSessionCache(existing.subjectId);
 
     const deletedRecords = await prisma.$transaction(async (tx) => {
       const removed = await tx.attendance.deleteMany({ where: { sessionId } });

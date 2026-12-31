@@ -7,6 +7,30 @@
 const crypto = require("crypto");
 const prisma = require("../config/db");
 
+// Active session lookup cache per subjectId (RAM only; avoids DB storms when many students sync at once)
+const activeSessionCache = new Map();
+const EMPTY_ACTIVE_CACHE_MS = 10000;
+const ACTIVE_WINDOW_GRACE_MS = 2000;
+
+function setActiveSessionCache(session) {
+  if (!session || !session.subjectId) return;
+  const key = Number(session.subjectId);
+  const windowEnd = session.windowExpiry
+    ? new Date(session.windowExpiry).getTime() + ACTIVE_WINDOW_GRACE_MS
+    : 0;
+  activeSessionCache.set(key, {
+    promise: Promise.resolve(session),
+    expiresAt: Math.max(windowEnd, Date.now() + ACTIVE_WINDOW_GRACE_MS),
+  });
+}
+
+function invalidateActiveSessionCache(subjectId) {
+  const key = Number(subjectId);
+  if (Number.isInteger(key) && key > 0) {
+    activeSessionCache.delete(key);
+  }
+}
+
 // ─── Code Generation ──────────────────────────────────────────────────────────
 
 const CODE_LENGTH = 4;
@@ -72,7 +96,7 @@ async function createSession({ subjectId, classId, facultyId, date, startTime, e
   const startedAt = new Date();
 
   try {
-    return await prisma.session.create({
+    const created = await prisma.session.create({
       data: {
         subjectId: targetSubjectId,
         facultyId: Number(facultyId),
@@ -93,6 +117,8 @@ async function createSession({ subjectId, classId, facultyId, date, startTime, e
       },
       include: { subject: { select: { name: true, code: true } } },
     });
+    setActiveSessionCache(created);
+    return created;
   } catch (error) {
     console.error("[Session] Creation failed:", error.message, error.code || "", error.meta || "");
     // Mask raw database error for the frontend
@@ -101,16 +127,42 @@ async function createSession({ subjectId, classId, facultyId, date, startTime, e
 }
 
 /**
- * Get the currently active session for a subject.
+ * Get the currently active session for a subject (cached in RAM per subject).
  * @param {number} subjectId
  * @returns {Promise<Object|null>}
  */
-async function getActiveSession(subjectId) {
-  return prisma.session.findFirst({
-    where: { subjectId, isActive: true },
-    orderBy: { startTime: "desc" },
-    include: { subject: { select: { name: true, code: true } } },
-  });
+function getActiveSession(subjectId) {
+  const key = Number(subjectId);
+  if (!Number.isInteger(key) || key <= 0) return Promise.resolve(null);
+
+  const cached = activeSessionCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.promise;
+
+  const entry = { promise: null, expiresAt: Infinity };
+  entry.promise = prisma.session
+    .findFirst({
+      where: { subjectId: key, isActive: true },
+      orderBy: { startTime: "desc" },
+      include: { subject: { select: { name: true, code: true } } },
+    })
+    .then((session) => {
+      if (session) {
+        const windowEnd = session.windowExpiry
+          ? new Date(session.windowExpiry).getTime() + ACTIVE_WINDOW_GRACE_MS
+          : 0;
+        entry.expiresAt = Math.max(windowEnd, Date.now() + ACTIVE_WINDOW_GRACE_MS);
+      } else {
+        entry.expiresAt = Date.now() + EMPTY_ACTIVE_CACHE_MS;
+      }
+      return session;
+    })
+    .catch((err) => {
+      if (activeSessionCache.get(key) === entry) activeSessionCache.delete(key);
+      throw err;
+    });
+
+  activeSessionCache.set(key, entry);
+  return entry.promise;
 }
 
 /**
@@ -170,6 +222,8 @@ module.exports = {
   generateCode,
   createSession,
   getActiveSession,
+  invalidateActiveSessionCache,
+  setActiveSessionCache,
   getSessionById,
   getSessionHistory,
 };

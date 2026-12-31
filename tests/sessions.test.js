@@ -116,3 +116,80 @@ test("deleteSession broadcasts session_ended when deleting a live lecture", asyn
   assert.equal(emitted[0].payload.sessionId, 20);
   assert.equal(emitted[0].payload.deleted, true);
 });
+
+test("getActiveSession caches active and empty lookups in RAM and updates on create/delete", async () => {
+  let findFirstCalls = 0;
+  const liveSession = {
+    id: 30,
+    subjectId: 9,
+    facultyId: FACULTY_ID,
+    isActive: true,
+    startTime: new Date(),
+    windowExpiry: new Date(Date.now() + 30000),
+    subject: { name: "Algorithms", code: "CS301" },
+  };
+  const sessions = [];
+
+  const prisma = {
+    session: {
+      findFirst: async ({ where }) => {
+        findFirstCalls++;
+        return sessions.find((s) => s.subjectId === where.subjectId && s.isActive) || null;
+      },
+      findUnique: async ({ where }) => sessions.find((s) => s.id === where.id) || null,
+      create: async ({ data }) => {
+        const created = { ...liveSession, ...data, id: 30 };
+        sessions.push(created);
+        return created;
+      },
+    },
+    $transaction: async (fn) =>
+      fn({
+        attendance: { deleteMany: async () => ({ count: 0 }) },
+        session: {
+          delete: async ({ where }) => {
+            const idx = sessions.findIndex((s) => s.id === where.id);
+            return sessions.splice(idx, 1)[0];
+          },
+        },
+      }),
+  };
+
+  const { load } = setup(prisma);
+  const sessionService = load("services/sessionService.js");
+  const controller = load("controllers/sessionController.js");
+
+  // 1. Concurrent empty lookups hit DB only once
+  const emptyResults = await Promise.all([
+    sessionService.getActiveSession(9),
+    sessionService.getActiveSession(9),
+    sessionService.getActiveSession(9),
+  ]);
+  assert.deepEqual(emptyResults, [null, null, null]);
+  assert.equal(findFirstCalls, 1);
+
+  // 2. Starting a session immediately warms the RAM cache without needing another DB query
+  await sessionService.createSession({ subjectId: 9, facultyId: FACULTY_ID, windowSeconds: 30 });
+  const burstResults = await Promise.all([
+    sessionService.getActiveSession(9),
+    sessionService.getActiveSession(9),
+    sessionService.getActiveSession(9),
+  ]);
+  assert.equal(burstResults[0].id, 30);
+  assert.equal(burstResults[2].id, 30);
+  assert.equal(findFirstCalls, 1);
+
+  // 3. Deleting the live lecture invalidates the RAM cache cleanly
+  const res = mockResponse();
+  await controller.deleteSession(
+    { params: { sessionId: "30" }, user: { userId: FACULTY_ID } },
+    res,
+    (err) => {
+      throw err;
+    }
+  );
+  assert.equal(res.statusCode, 200);
+  const afterDelete = await sessionService.getActiveSession(9);
+  assert.equal(afterDelete, null);
+  assert.equal(findFirstCalls, 2);
+});
