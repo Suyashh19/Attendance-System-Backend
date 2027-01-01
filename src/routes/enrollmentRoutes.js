@@ -38,6 +38,13 @@ router.delete(
   enrollmentController.unenrollSubject
 );
 
+// POST /api/enrollments/subject/:subjectId/copy (Faculty copies students from another owned subject)
+router.post(
+  "/subject/:subjectId/copy",
+  requireRole("faculty"),
+  enrollmentController.copyStudents
+);
+
 // POST /api/enrollments/subject/:subjectId/manual-student (Faculty manually enrolls student, e.g. iOS)
 router.post(
   "/subject/:subjectId/manual-student",

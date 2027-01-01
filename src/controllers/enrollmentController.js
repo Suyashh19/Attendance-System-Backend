@@ -372,3 +372,105 @@ exports.addManualStudent = async (req, res, next) => {
     next(err);
   }
 };
+
+// Faculty copies APPROVED students from another subject they own into this subject
+exports.copyStudents = async (req, res, next) => {
+  try {
+    const subjectId = Number(req.params.subjectId);
+    const sourceSubjectId = Number(req.body?.sourceSubjectId);
+    const rawStudentIds = req.body?.studentIds;
+    const facultyId = req.user.userId;
+
+    if (!Number.isInteger(subjectId) || subjectId <= 0) {
+      return res.status(400).json({ error: "Invalid target subject id" });
+    }
+    if (!Number.isInteger(sourceSubjectId) || sourceSubjectId <= 0) {
+      return res.status(400).json({ error: "Select a valid source subject" });
+    }
+    if (sourceSubjectId === subjectId) {
+      return res.status(400).json({ error: "Cannot copy students from the same subject" });
+    }
+
+    let filterIds = null;
+    if (rawStudentIds !== undefined) {
+      if (!Array.isArray(rawStudentIds)) {
+        return res.status(400).json({ error: "studentIds must be an array" });
+      }
+      filterIds = [...new Set(rawStudentIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+      if (filterIds.length === 0) {
+        return res.status(400).json({ error: "Select at least one student to copy" });
+      }
+    }
+
+    const [targetSubject, sourceSubject] = await Promise.all([
+      prisma.subject.findFirst({ where: { id: subjectId, facultyId } }),
+      prisma.subject.findFirst({ where: { id: sourceSubjectId, facultyId } }),
+    ]);
+
+    if (!targetSubject || !sourceSubject) {
+      return res.status(403).json({ error: "You do not have permission for one of these subjects" });
+    }
+
+    const sourceEnrollments = await prisma.enrollment.findMany({
+      where: {
+        subjectId: sourceSubjectId,
+        status: "APPROVED",
+        ...(filterIds ? { studentId: { in: filterIds } } : {}),
+      },
+      select: { studentId: true },
+    });
+
+    const candidateIds = sourceEnrollments.map((e) => e.studentId);
+    if (candidateIds.length === 0) {
+      return res.json({
+        message: "No approved students found to copy",
+        copied: 0,
+        alreadyEnrolled: 0,
+      });
+    }
+
+    const existingRows = await prisma.enrollment.findMany({
+      where: { subjectId, studentId: { in: candidateIds } },
+      select: { studentId: true, status: true },
+    });
+
+    const existingStatus = new Map(existingRows.map((r) => [r.studentId, r.status]));
+    const toCreate = candidateIds.filter((id) => !existingStatus.has(id));
+    const toPromote = candidateIds.filter((id) => existingStatus.has(id) && existingStatus.get(id) !== "APPROVED");
+    const alreadyEnrolled = candidateIds.length - toCreate.length - toPromote.length;
+    const importedIds = [...toCreate, ...toPromote];
+
+    if (toCreate.length > 0) {
+      await prisma.enrollment.createMany({
+        data: toCreate.map((studentId) => ({
+          subjectId,
+          studentId,
+          status: "APPROVED",
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    if (toPromote.length > 0) {
+      await prisma.enrollment.updateMany({
+        where: { subjectId, studentId: { in: toPromote } },
+        data: { status: "APPROVED" },
+      });
+    }
+
+    if (importedIds.length > 0) {
+      await backfillPastAbsences(subjectId, importedIds);
+    }
+
+    res.json({
+      message:
+        importedIds.length > 0
+          ? `Copied ${importedIds.length} ${importedIds.length === 1 ? "student" : "students"}`
+          : "All selected students are already enrolled",
+      copied: importedIds.length,
+      alreadyEnrolled,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
